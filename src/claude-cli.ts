@@ -8,7 +8,7 @@ import { createInterface } from "node:readline";
 import { spawn, type ChildProcess } from "node:child_process";
 import { registerSessionResourceCleanup } from "@earendil-works/pi-ai";
 import { TurnRelay } from "./turn-relay.ts";
-import { usageCreditsAllowed, usageCreditsChargeError, type RateLimitInfo } from "./billing.ts";
+import { planLimitError, usageCreditsAllowed, usageCreditsChargeError, type RateLimitInfo } from "./billing.ts";
 import { envFlagEnabled } from "./env.ts";
 import type { DiscoveredClaudeModel } from "./model-catalog.ts";
 import type {
@@ -1204,6 +1204,7 @@ class ClaudeProcess {
             // 5xx such as 529 (overloaded) are transient regardless of the body.
             throw new Error(`Claude Code upstream server error (${detail})`);
           }
+          if (rateLimit?.status === "rejected") throw planLimitError(rateLimit, nativeError);
           throw new Error(`Incomplete Claude Code upstream response (${detail})`);
         }
         message = this.relay.capture.message;
@@ -1213,6 +1214,7 @@ class ClaudeProcess {
       }
 
       // Native error assistants are not collected; report their text instead of "Incomplete".
+      if (!message && rateLimit?.status === "rejected") throw planLimitError(rateLimit, nativeError);
       if (!message && nativeError) throw new Error(`Claude Code API error: ${nativeError}`);
       if (!message || !sawMessageStop || !result) {
         throw new Error(

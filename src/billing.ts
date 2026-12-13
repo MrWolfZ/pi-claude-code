@@ -37,6 +37,17 @@ export function usageCreditsChargeError(info: RateLimitInfo): Error {
   );
 }
 
+/**
+ * A plan limit (such as the session, weekly, or a per-model weekly limit) rejected the request.
+ * The message starts with "quota exceeded", which Pi's retry classifier treats as non-retryable,
+ * because retrying cannot succeed before the limit resets.
+ */
+export function planLimitError(info: RateLimitInfo, claudeCodeMessage: string | undefined): Error {
+  const reset = typeof info.resetsAt === "number" ? `, resets ${new Date(info.resetsAt * 1000).toISOString()}` : "";
+  const description = claudeCodeMessage ?? `${info.rateLimitType ?? "plan"} limit reached${reset}`;
+  return new Error(`Claude Code quota exceeded: ${description}`);
+}
+
 /** Rewrite an Anthropic usage-credit rejection into an actionable, non-retryable error. */
 export function describeUsageCreditsRejection(message: string): string | undefined {
   if (!USAGE_CREDITS_REJECTION.test(message)) return undefined;

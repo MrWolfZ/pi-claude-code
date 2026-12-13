@@ -679,6 +679,7 @@ for await (const line of input) {
  */
 async function failingUpstreamTurn(
   upstream?: (request: http.IncomingMessage, response: http.ServerResponse) => void,
+  nativeEventsBeforeResult: unknown[] = [],
 ): Promise<{ message: string; retryable: boolean }> {
   let server: http.Server | undefined;
   let port: number;
@@ -719,6 +720,7 @@ for await (const line of input) {
       await response.text();
     } catch {}
   }
+  for (const event of ${JSON.stringify(nativeEventsBeforeResult)}) console.log(JSON.stringify(event));
   console.log(JSON.stringify({type: "result", subtype: "error_during_execution", is_error: true}));
 }
 `,
@@ -800,4 +802,40 @@ test("reports upstream 5xx as retryable and keeps 4xx non-retryable", async () =
   });
   assert.match(invalid.message, /Incomplete Claude Code upstream response \(status 400.*upstream said: bad request/);
   assert.equal(invalid.retryable, false);
+});
+
+test("reports a rejected plan limit with Claude Code's message as non-retryable", async () => {
+  const fableLimit = "You've hit your Fable limit · resets Dec 14, 7pm (Europe/Zurich). Switch to another model to continue.";
+  const rateLimitInfo = { status: "rejected", rateLimitType: "seven_day_overage_included", resetsAt: 1797271200 };
+  const rejectWith429 = async (request: http.IncomingMessage, response: http.ServerResponse) => {
+    for await (const _chunk of request);
+    response
+      .writeHead(429, { "content-type": "application/json" })
+      .end(JSON.stringify({ type: "error", error: { type: "rate_limit_error", message: "This request would exceed your account's rate limit. Please try again later." } }));
+  };
+  const nativeLimitMessage = {
+    type: "assistant",
+    error: "rate_limit",
+    message: { id: "synthetic", role: "assistant", model: "<synthetic>", content: [{ type: "text", text: fableLimit }] },
+  };
+
+  const limited = await failingUpstreamTurn(rejectWith429, [
+    { type: "rate_limit_event", rate_limit_info: rateLimitInfo },
+    nativeLimitMessage,
+  ]);
+  assert.equal(limited.message, `Claude Code quota exceeded: ${fableLimit}`);
+  assert.equal(limited.retryable, false);
+
+  const withoutNativeMessage = await failingUpstreamTurn(rejectWith429, [
+    { type: "rate_limit_event", rate_limit_info: rateLimitInfo },
+  ]);
+  assert.equal(
+    withoutNativeMessage.message,
+    "Claude Code quota exceeded: seven_day_overage_included limit reached, resets 2026-12-14T18:00:00.000Z",
+  );
+  assert.equal(withoutNativeMessage.retryable, false);
+
+  // A 429 without a rejected plan limit is short-term throttling, which Pi should still retry.
+  const throttled = await failingUpstreamTurn(rejectWith429);
+  assert.equal(throttled.retryable, true);
 });
