@@ -31,6 +31,11 @@ import {
   TOOL_PREFIX,
 } from "./transcript.ts";
 
+// Pi's prompt and codemode use Pi's own tool names, but Claude only sees the prefixed ones.
+const TOOL_PREFIX_NOTE =
+  `Your tools carry an \`${TOOL_PREFIX}\` prefix. Everywhere else, including \`tools.*\` inside codemode, ` +
+  "use the names without it.";
+
 interface IndexedText {
   type: "text";
   text: string;
@@ -353,12 +358,18 @@ export function streamClaudeCode(
       );
       const transcript = nativeTranscript ? context : collapseSystemMessages(context);
       const initialSystem = getInitialSystemMessage(transcript.messages);
-      const systemPrompt = nativeTranscript
+      const piSystemPrompt = nativeTranscript
         ? initialSystem
           ? getSystemMessageText(initialSystem)
           : ""
         : getCurrentSystemPrompt(transcript.messages);
       const tools = getCurrentTools(transcript.messages);
+      // A native transcript keeps its initial tools declared even after Pi removes them all, so
+      // we keep the note too. Dropping it would change the prompt and invalidate the cache.
+      const systemPrompt =
+        nativeTranscript || tools.length > 0
+          ? [piSystemPrompt, TOOL_PREFIX_NOTE].filter(Boolean).join("\n\n")
+          : piSystemPrompt;
       const frames = prepareFrames(transcript.messages);
       const initialSystemMessages = getInitialSystemMessages(transcript.messages);
       const preparedTools = prepareTools(tools);

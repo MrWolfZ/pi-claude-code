@@ -15,6 +15,10 @@ execution. The extension exposes Pi's tools to Claude Code through an inert MCP
 inventory. Claude can request a tool, but Claude Code cannot execute it; the
 request is returned to Pi instead.
 
+Claude Code names these tools `mcp__pi__<name>`, while Pi's prompt and codemode
+use the plain names. The extension appends a short note about this to Pi's
+system prompt whenever tools are declared.
+
 ## Authentication
 
 Claude Code owns and stores its credentials. The extension does not read its

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -7,17 +7,19 @@ import { closeClaudeProcesses } from "../src/claude-cli.ts";
 import { CLAUDE_CODE_MODELS } from "../src/model-catalog.ts";
 import { streamClaudeCode } from "../src/stream.ts";
 
-test("hands Pi a tool call for a tool it never declared", async () => {
+async function runFakeClaudeTurn(tools: unknown[]) {
   const root = await mkdtemp(join(tmpdir(), "pi-claude-code-stream-"));
   const executable = join(root, "fake-claude.mjs");
   await writeFile(
     executable,
     `#!/usr/bin/env node
 import readline from "node:readline";
+import { copyFileSync } from "node:fs";
 if (process.argv.includes("auth") && process.argv.includes("status")) {
   console.log(JSON.stringify({loggedIn: true, authMethod: "claude.ai", subscriptionType: "test"}));
   process.exit(0);
 }
+copyFileSync(process.argv[process.argv.indexOf("--system-prompt-file") + 1], ${JSON.stringify(join(root, "received-system.md"))});
 const input = readline.createInterface({input: process.stdin, crlfDelay: Infinity});
 for await (const line of input) {
   const frame = JSON.parse(line);
@@ -50,20 +52,42 @@ for await (const line of input) {
     const stream = streamClaudeCode(
       model,
       {
-        systemPrompt: "system",
-        messages: [{ role: "user", content: [{ type: "text", text: "count errors" }], timestamp: 0 }],
-        tools: [{ name: "mcp__datadog__aggregate_rum_events", description: "Aggregate RUM", parameters: { type: "object" } }],
+        messages: [
+          { role: "system", content: "system", toolsAdded: tools, timestamp: 0 },
+          { role: "user", content: [{ type: "text", text: "count errors" }], timestamp: 0 },
+        ],
       } as never,
       { env: { PI_CLAUDE_CODE_COMMAND: executable }, timeoutMs: 5_000, cacheRetention: "none" } as never,
     );
     const message = await stream.result();
     assert.equal(message.stopReason, "toolUse", message.errorMessage);
-    assert.deepEqual(
-      message.content.map((block) => (block.type === "toolCall" ? [block.name, block.arguments] : block.type)),
-      [["aggregate_rum_events", { query: "*" }]],
-    );
+    return { message, systemPrompt: await readFile(join(root, "received-system.md"), "utf8") };
   } finally {
     await closeClaudeProcesses();
     await rm(root, { recursive: true, force: true });
   }
+}
+
+const DECLARED_TOOL = {
+  name: "mcp__datadog__aggregate_rum_events",
+  description: "Aggregate RUM",
+  parameters: { type: "object" },
+};
+
+test("hands Pi a tool call for a tool it never declared", async () => {
+  const { message } = await runFakeClaudeTurn([DECLARED_TOOL]);
+  assert.deepEqual(
+    message.content.map((block) => (block.type === "toolCall" ? [block.name, block.arguments] : block.type)),
+    [["aggregate_rum_events", { query: "*" }]],
+  );
+});
+
+test("explains the tool name prefix after Pi's system prompt", async () => {
+  const { systemPrompt } = await runFakeClaudeTurn([DECLARED_TOOL]);
+  assert.match(systemPrompt, /^system\n\n.*mcp__pi__/u);
+});
+
+test("leaves Pi's system prompt unchanged without tools", async () => {
+  const { systemPrompt } = await runFakeClaudeTurn([]);
+  assert.equal(systemPrompt, "system");
 });
